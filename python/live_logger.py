@@ -17,7 +17,9 @@ LOG_FILE = Path(__file__).parent / "agent_live.jsonl"
 
 def log(type_: str, **data) -> None:
     """Append one event to the live log."""
-    entry = {"ts": round(time.time(), 3), "type": type_, **data}
+    entry = dict(data)
+    entry["ts"] = round(time.time(), 3)
+    entry["type"] = type_
     try:
         with open(LOG_FILE, "a", buffering=1) as f:  # line-buffered → visible immediately
             f.write(json.dumps(entry) + "\n")

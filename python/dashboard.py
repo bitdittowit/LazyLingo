@@ -1,27 +1,52 @@
+#!/usr/bin/env python3
 """
 dashboard.py
 ------------
 Live dashboard for the Duolingo agent.
 
-Run in a separate terminal:
-    python python/dashboard.py
+Run in a separate terminal (from repo root; use ``python3`` if ``python`` is not installed):
+    python3 python/dashboard.py
 
-Then open: http://localhost:7700
+Then open: http://localhost:7700 (or http://<LAN-IP>:7700 from another device on the same network).
+
+The server binds to 0.0.0.0 by default so it listens on all interfaces. To reach it from the
+internet you still need either (a) a public IP / port-forward / cloud security-group rule for
+the chosen port, or (b) a tunnel (Cloudflare Quick Tunnel, ngrok, etc.) that gives you an HTTPS URL
+to paste into Telegram. The dashboard has no login — anyone with the URL can read the live log.
 
 The agent writes events to agent_live.jsonl; this server tails that file
 and streams them to the browser via Server-Sent Events (SSE).
-No extra dependencies — stdlib only.
 """
 
 import json
 import os
+import socket
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 7700
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).parent / ".env")
+
+DASHBOARD_HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
+DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "7700"))
+
 LOG_FILE = Path(__file__).parent / "agent_live.jsonl"
+
+
+def _guess_lan_ip() -> str:
+    """Best-effort IP to show in startup hints (not used for binding)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "?"
 
 # ── HTML ───────────────────────────────────────────────────────────────────────
 
@@ -66,7 +91,7 @@ HTML = r"""<!DOCTYPE html>
   #feed{flex:1;overflow-y:auto;padding:8px 10px}
 
   .ev{padding:5px 10px;margin-bottom:3px;border-radius:6px;border-left:3px solid transparent;line-height:1.5}
-  .ts{font-size:10px;color:#484f58;margin-right:7px}
+  .ts{font-size:10px;color:#484f58;margin-right:10px;display:inline-block;min-width:64px;vertical-align:top}
 
   .ev-step      {border-color:#1f6feb;background:#051222}
   .ev-step      .lbl{color:#58a6ff;font-weight:700}
@@ -76,7 +101,30 @@ HTML = r"""<!DOCTYPE html>
 
   .ev-thinking  {border-color:#8957e5;background:#160d2a}
   .ev-thinking  .lbl{color:#d2a8ff;font-weight:600}
-  .ev-thinking  .pre{color:#b392d4;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:500px;display:inline-block;vertical-align:middle}
+  .ev-thinking  #thinking-preview{color:#b392d4;font-style:italic;white-space:pre-wrap;word-break:break-word;display:block;margin-top:4px}
+  .ev-thinking .txt{color:#c9d1d9;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.45;margin:4px 0 0}
+
+  .ev-assistant{display:flex;align-items:flex-start;gap:12px;flex-wrap:nowrap;border-color:#388bfd;background:#0c1624}
+  .ev-assistant > .ts{flex-shrink:0;margin-top:2px}
+  .ev-assistant > .assist-wrap{flex:1;min-width:0}
+  .ev-assistant .lbl{color:#79c0ff;font-weight:700}
+  .ev-assistant .assist-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 12px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #21262d}
+  .ev-assistant .assist-meta{font-size:11px;color:#8b949e;font-weight:500}
+  .ev-assistant .assist-message-main{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:14px 16px;margin:0}
+  .ev-assistant .assist-prose{color:#e6edf3;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:0}
+  .ev-assistant .assist-fence{margin:12px 0;border:1px solid #30363d;border-radius:8px;overflow:hidden;background:#0d1117}
+  .ev-assistant .assist-fence-hdr{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#8b949e;padding:6px 10px;background:#21262d;border-bottom:1px solid #30363d}
+  .ev-assistant .assist-fence-pre{margin:0;padding:10px 12px;font-size:13px;line-height:1.45;color:#a5d6ff;white-space:pre-wrap;word-break:break-word;font-family:'Courier New',monospace}
+  .ev-assistant .assist-hint{font-size:11px;color:#d29922;margin:8px 0 0;padding:8px 10px;background:#1c1300;border-radius:6px;border:1px solid #6e4400;line-height:1.45}
+  .ev-assistant details.meta{margin-top:10px;border:1px dashed #30363d;border-radius:6px;background:#0d1117}
+  .ev-assistant details.meta > summary{cursor:pointer;padding:6px 10px;font-size:10px;color:#6e7681;list-style-position:inside;text-transform:uppercase;letter-spacing:.05em}
+  .ev-assistant details.meta .txt,
+  .ev-assistant details.meta pre{font-size:10px;color:#8b949e;line-height:1.4;white-space:pre-wrap;word-break:break-word;margin:0}
+  .assist-muted{color:#6e7681;font-style:italic}
+
+  .ev-tool_result details{margin-top:6px;border:1px solid #238636;border-radius:6px;background:#010a04}
+  .ev-tool_result details > summary{cursor:pointer;padding:6px 10px;font-size:11px;color:#56d364}
+  .ev-tool_result details .blob-pre{margin:0;padding:8px 10px;max-height:240px;overflow:auto;font-size:10px;color:#aff5b4;white-space:pre-wrap;word-break:break-all}
 
   .ev-tool_call {border-color:#e3b341;background:#1a1100}
   .ev-tool_call .lbl{color:#ffa657;font-weight:600}
@@ -99,6 +147,9 @@ HTML = r"""<!DOCTYPE html>
 
   .ev-stuck     {border-color:#ff7b72;background:#1a0500}
   .ev-stuck     .lbl{color:#ffa198;font-weight:700}
+
+  .ev-unknown   {border-color:#484f58;background:#161b22}
+  .thinking-feed-body{color:#b392d4;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:180px;overflow-y:auto}
 
   ::-webkit-scrollbar{width:5px}
   ::-webkit-scrollbar-track{background:transparent}
@@ -163,55 +214,145 @@ function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
+/** Turn model copy into HTML: prose keeps newlines; ``` fences ``` become labeled code cards. */
+function formatAssistantBody(raw) {
+  if (raw == null || raw === '') return '<em class="assist-muted">(empty)</em>';
+  const s = String(raw);
+  let out = '';
+  let pos = 0;
+  const re = /```(\w*)\r?\n?([\s\S]*?)```/g;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const before = s.slice(pos, m.index);
+    if (before.trim()) out += `<div class="assist-prose">${esc(before)}</div>`;
+    const lang = (m[1] || '').trim() || 'code';
+    const code = m[2].replace(/\r\n/g, '\n').trim();
+    const looksLikeTool = /^\s*\w+\s*\([^)]*\)\s*;?\s*$/m.test(code) && code.length < 400;
+    const hint = looksLikeTool
+      ? '<div class="assist-hint">The model wrote this in markdown instead of using the <strong>native tool API</strong> (see "tool_calls" below when present). Only real tool_calls control the browser.</div>'
+      : '';
+    out += `<div class="assist-fence"><div class="assist-fence-hdr">Markdown block · ${esc(lang)}</div><pre class="assist-fence-pre">${esc(code)}</pre></div>${hint}`;
+    pos = re.lastIndex;
+  }
+  const after = s.slice(pos);
+  if (after.trim()) out += `<div class="assist-prose">${esc(after)}</div>`;
+  if (!out) out = `<div class="assist-prose">${esc(s)}</div>`;
+  return out;
+}
+
+function detailsBlock(title, innerHtml, startOpen, countHint) {
+  const hint = countHint ? ` <span style="color:#8b949e;font-weight:400">(${esc(countHint)})</span>` : '';
+  const open = startOpen ? ' open' : '';
+  return `<details${open}><summary>${esc(title)}${hint}</summary><div style="padding:8px 10px 10px">${innerHtml}</div></details>`;
+}
+
+/** Normalise event kind (some browsers / caches once saw odd casing). */
+function eventKind(ev) {
+  return String(ev && ev.type != null ? ev.type : '').trim().toLowerCase();
+}
+
+function etToolResultLike(ev) {
+  return Object.prototype.hasOwnProperty.call(ev, 'name') && Object.prototype.hasOwnProperty.call(ev, 'text');
+}
+
+/**
+ * Model-turn log line from live_logger (has `step` + `content`, not the agent-loop `step` event which uses `n`).
+ */
+function isAssistantLike(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (Object.prototype.hasOwnProperty.call(ev, 'n')) return false;
+  if (Object.prototype.hasOwnProperty.call(ev, 'args') && Object.prototype.hasOwnProperty.call(ev, 'name')) return false;
+  if (Object.prototype.hasOwnProperty.call(ev, 'text') && etToolResultLike(ev)) return false;
+  return Object.prototype.hasOwnProperty.call(ev, 'content') && Object.prototype.hasOwnProperty.call(ev, 'step');
+}
+
+function appendAssistantEvent(el, t, ev) {
+  el.className = 'ev ev-assistant';
+  const stepLabel = ev.step != null ? ev.step : '?';
+  const c = ev.content != null ? String(ev.content) : '';
+  const r = ev.reasoning != null ? String(ev.reasoning) : '';
+  const tc = ev.tool_calls;
+  const hasMeta = (r && r.trim()) || (tc && (Array.isArray(tc) ? tc.length : true));
+
+  let inner = `<div class="assist-wrap">`;
+  inner += `<div class="assist-head">`;
+  inner += `<span class="lbl">💬 Assistant</span>`;
+  inner += `<span class="assist-meta">agent step ${esc(String(stepLabel))}</span>`;
+  inner += `</div>`;
+
+  if (c.trim()) {
+    inner += `<div class="assist-message-main">${formatAssistantBody(c)}</div>`;
+  } else {
+    inner += `<div class="assist-message-main"><em class="assist-muted">(no message text)</em></div>`;
+  }
+
+  if (hasMeta) {
+    const metaInner = []
+      .concat(r.trim() ? [`<div class="assist-meta" style="margin-bottom:6px">reasoning</div><pre class="txt">${esc(r)}</pre>`] : [])
+      .concat(tc && (Array.isArray(tc) ? tc.length : Object.keys(tc).length) ? [`<div class="assist-meta" style="margin:8px 0 4px">tool_calls</div><pre class="txt">${esc(JSON.stringify(tc, null, 2))}</pre>`] : [])
+      .join('');
+    inner += `<details class="meta"><summary>Technical</summary><div style="padding:8px 10px 10px">${metaInner}</div></details>`;
+  }
+  inner += `</div>`;
+
+  el.innerHTML = `${t}${inner}`;
+}
+
 function appendEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
   const el = document.createElement('div');
   const t  = `<span class="ts">${ts(ev.ts)}</span>`;
 
-  if (ev.type === 'tools_available') {
+  const et = eventKind(ev);
+
+  if (et === 'tools_available') {
     allTools = ev.names || [];
     stepUsed = {};
     renderTools();
     return; // no feed row
 
-  } else if (ev.type === 'step') {
+  } else if (isAssistantLike(ev) || et === 'assistant') {
+    appendAssistantEvent(el, t, ev);
+
+  } else if (et === 'step') {
     stepUsed = {};
     renderTools();
     badge.textContent = `Step ${ev.n}`;
     el.className = 'ev ev-step';
-    el.innerHTML = `${t}<span class="lbl">── STEP ${ev.n} ─────────────────────────────────</span>`;
+    const n = ev.n;
+    const lbl = (n === 0)
+      ? '── Session started ─────────────────────────────'
+      : `── Agent step ${n} ───────────────────────────────`;
+    el.innerHTML = `${t}<span class="lbl">${lbl}</span>`;
 
-  } else if (ev.type === 'screenshot') {
+  } else if (et === 'screenshot') {
     el.className = 'ev ev-screenshot';
     el.innerHTML = `${t}<span class="lbl">${esc(ev.status)}</span>`;
 
-  } else if (ev.type === 'thinking_start') {
+  } else if (et === 'thinking_start') {
     thinking.textContent = '';
-    // Add a "Thinking…" row in the feed
     el.className = 'ev ev-thinking';
     el.id = 'thinking-feed-row';
-    el.innerHTML = `${t}<span class="lbl">🧠 THINKING</span>  <span class="pre" id="thinking-preview"></span>`;
+    el.innerHTML = `${t}<span class="lbl">🧠 THINKING</span><div id="thinking-preview" class="thinking-feed-body"><em class="assist-muted">streaming…</em></div>`;
 
-  } else if (ev.type === 'thinking_chunk') {
-    // Append to sidebar panel — live streaming
+  } else if (et === 'thinking_chunk') {
     thinking.textContent += ev.text || '';
     thinking.scrollTop = thinking.scrollHeight;
-    // Also update the one-line preview in the feed row
     const prev = document.getElementById('thinking-preview');
     if (prev) {
-      const full = thinking.textContent;
-      prev.textContent = full.slice(0, 140) + (full.length > 140 ? '…' : '');
+      prev.innerHTML = '';
+      prev.appendChild(document.createTextNode(thinking.textContent));
     }
-    return; // no new feed row per chunk
+    return;
 
-  } else if (ev.type === 'thinking') {
-    // Legacy single-shot event (kept for backward compat)
-    const preview = esc((ev.text||'').slice(0,130));
+  } else if (et === 'thinking') {
+    const full = esc(ev.text || '');
     el.className = 'ev ev-thinking';
-    el.innerHTML = `${t}<span class="lbl">🧠 THINKING</span>  <span class="pre">${preview}…</span>`;
+    el.innerHTML = `${t}<span class="lbl">🧠 THINKING</span><pre class="txt">${full}</pre>`;
     thinking.textContent = ev.text || '';
     thinking.scrollTop = thinking.scrollHeight;
 
-  } else if (ev.type === 'tool_call') {
+  } else if (et === 'tool_call') {
     // Highlight in tools panel
     const argStr = Object.keys(ev.args||{}).length
       ? JSON.stringify(ev.args)
@@ -223,29 +364,37 @@ function appendEvent(ev) {
     el.className = 'ev ev-tool_call';
     el.innerHTML = `${t}<span class="lbl">→</span> <span class="fn">${esc(ev.name)}</span><span class="ag">(${a})</span>`;
 
-  } else if (ev.type === 'tool_result') {
+  } else if (et === 'tool_result') {
     el.className = 'ev ev-tool_result';
-    el.innerHTML = `${t}<span class="lbl">←</span> <span class="val">${esc(ev.text||'')}</span>`;
+    const txt = ev.text || '';
+    const nm = ev.name ? `<span class="fn" style="color:#aff5b4">${esc(ev.name)}</span> ` : '';
+    const huge = txt.length > 1200 && /^[A-Za-z0-9+/=\s]+$/.test(txt.slice(0, 120));
+    if (huge) {
+      el.innerHTML = `${t}<span class="lbl">←</span> ${nm}<span class="val">large payload</span>` +
+        detailsBlock('Full tool result (' + txt.length + ' chars, likely base64 image)', `<pre class="blob-pre">${esc(txt)}</pre>`, false, null);
+    } else {
+      el.innerHTML = `${t}<span class="lbl">←</span> ${nm}<span class="val">${esc(txt)}</span>`;
+    }
 
-  } else if (ev.type === 'error') {
+  } else if (et === 'error') {
     el.className = 'ev ev-error';
     el.innerHTML = `${t}<span class="lbl">⚠ ERROR</span>  <span class="val">${esc(ev.text||'')}</span>`;
 
-  } else if (ev.type === 'reset') {
+  } else if (et === 'reset') {
     el.className = 'ev ev-reset';
     el.innerHTML = `${t}<span class="lbl">↺ new question — exercise context reset</span>`;
 
-  } else if (ev.type === 'autoskip') {
+  } else if (et === 'autoskip') {
     el.className = 'ev ev-autoskip';
     el.innerHTML = `${t}<span class="lbl">⚡ AUTO-SKIP</span>  ${esc(ev.btn||'')}`;
 
-  } else if (ev.type === 'stuck') {
+  } else if (et === 'stuck') {
     el.className = 'ev ev-stuck';
     el.innerHTML = `${t}<span class="lbl">⟳ STUCK — ${esc(ev.reason||'')}</span>`;
 
   } else {
-    el.className = 'ev';
-    el.innerHTML = `${t}<span style="color:#6e7681">${esc(ev.type)}</span>  ${esc(JSON.stringify(ev))}`;
+    el.className = 'ev ev-unknown';
+    el.innerHTML = `${t}<span class="lbl" style="color:#8b949e">UNKNOWN EVENT</span> <span class="assist-prose" style="display:block;margin-top:4px">${esc(JSON.stringify(ev, null, 2))}</span>`;
   }
 
   feed.appendChild(el);
@@ -305,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
             self.end_headers()
             self.wfile.write(body)
 
@@ -362,10 +513,21 @@ class _QuietServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     LOG_FILE.touch(exist_ok=True)
-    server = _QuietServer(("0.0.0.0", PORT), Handler)
-    print(f"[dashboard] Live agent dashboard running at  http://localhost:{PORT}")
+    host = DASHBOARD_HOST
+    port = DASHBOARD_PORT
+    server = _QuietServer((host, port), Handler)
+    print(f"[dashboard] Listening on {host}:{port}")
+    print(f"[dashboard] This machine:  http://127.0.0.1:{port}/")
+    if host in ("0.0.0.0", "::"):
+        lan = _guess_lan_ip()
+        print(f"[dashboard] Same Wi‑Fi/LAN:   http://{lan}:{port}/  (if firewall allows inbound TCP {port})")
     print(f"[dashboard] Watching: {LOG_FILE}")
-    print(f"[dashboard] Press Ctrl+C to stop.\n")
+    print(
+        "[dashboard] Internet: open the port in your cloud firewall / router, or run a tunnel "
+        "(e.g. `cloudflared tunnel --url http://127.0.0.1:%s`) and share that HTTPS link." % port
+    )
+    print("[dashboard] Security: no authentication — do not expose on untrusted networks.\n")
+    print("[dashboard] Press Ctrl+C to stop.\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

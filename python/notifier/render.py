@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime
+
+
+def _dashboard_footer() -> str:
+    """Append public dashboard link when DASHBOARD_PUBLIC_URL is set (Telegram + Discord)."""
+    url = os.getenv("DASHBOARD_PUBLIC_URL", "").strip()
+    if not url:
+        return ""
+    return f"\n\n📊 Live dashboard:\n{url}"
 
 # Emoji + colour mapping per event type (colour is Discord-only)
 EVENTS = {
@@ -29,6 +38,7 @@ def render(event: str, detail: str) -> Notification:
         body = f"{detail}\n{timestamp}"
     else:
         body = timestamp
+    body = body + _dashboard_footer()
     headline = f"{cfg['emoji']} Duolingo — {cfg['title']}"
     return Notification(
         headline=headline,
