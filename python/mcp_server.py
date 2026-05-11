@@ -163,6 +163,112 @@ async def screenshot() -> str:
     return base64.b64encode(data).decode()
 
 
+async def _try_jump_past_story(page: Page) -> str | None:
+    """
+    If the currently pre-selected next lesson is a Duolingo Story (reading lesson)
+    — which the model cannot solve — find the next available "Jump here?" unit-test
+    link and navigate to it, skipping the story entirely.
+
+    Returns a status string when a jump happened (or was attempted but failed),
+    or None when there is no story-with-START in the current view (i.e. the
+    caller should proceed with the normal lesson-start flow).
+    """
+    story_check = await page.evaluate(
+        """() => {
+            // Find a button marked as a Story lesson that has a visible START
+            // tooltip (Duolingo pre-selects it as the next lesson).
+            const storyBtns = document.querySelectorAll(
+                'button[data-test*="skill-path-level-story"]'
+            );
+            let storyEl = null;
+            for (const btn of storyBtns) {
+                const wrap = btn.closest('div[role="button"]') || btn.parentElement;
+                if (!wrap) continue;
+                const tips = wrap.querySelectorAll('div[aria-hidden="true"]');
+                let hasStart = false;
+                for (const tip of tips) {
+                    const txt = (tip.textContent || '').trim().toUpperCase();
+                    if (txt.includes('START') || txt.includes('INIZIA')) {
+                        hasStart = true; break;
+                    }
+                }
+                if (hasStart) { storyEl = btn; break; }
+            }
+            if (!storyEl) return { isStory: false };
+
+            // Find the first "Jump here?" unit-test link that comes AFTER the
+            // story in DOM order. Matching by href is unambiguous and avoids
+            // clashing with the tooltip's own data-test attribute.
+            const links = Array.from(document.querySelectorAll(
+                'a[href*="/lesson/unit/"][href*="/test"]'
+            ));
+            for (const link of links) {
+                const cmp = storyEl.compareDocumentPosition(link);
+                if (!(cmp & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+                const href = link.getAttribute('href');
+                if (!href) continue;
+                return { isStory: true, href: href };
+            }
+            return { isStory: true, href: null };
+        }"""
+    )
+
+    if not story_check.get("isStory"):
+        return None
+
+    href = story_check.get("href")
+    if not href:
+        return (
+            "error: next lesson is a Story (reading) but no 'Jump here?' "
+            "unit-test link is currently in the DOM. Call scroll('down') then "
+            "start_next_lesson() again."
+        )
+
+    # Navigate directly to the unit-test page; this is what the Jump-here
+    # anchor would do on click, but is more deterministic than chasing a
+    # confirmation modal.
+    from urllib.parse import urljoin
+    target = urljoin(page.url, href)
+    try:
+        await page.goto(target, wait_until="domcontentloaded")
+    except Exception as nav_err:
+        return f"error: failed to navigate to unit-test {href}: {nav_err}"
+
+    # Duolingo's lesson page is an SPA: domcontentloaded fires while the page
+    # still shows "LOADING…" and has no interactive elements. Wait for React
+    # to finish hydrating so the next page_state() call sees real exercise
+    # buttons instead of an empty shell (which would make the agent fall back
+    # to screenshot() and stall non-vision LLM providers).
+    try:
+        await page.wait_for_load_state("networkidle", timeout=15000)
+    except Exception:
+        pass  # networkidle can be flaky on Duolingo — fall through to the poll
+    for _ in range(40):  # up to ~12s of polling
+        ready = await page.evaluate(
+            """() => {
+                const txt = (document.body && document.body.innerText) || '';
+                if (/LOADING\\.\\.\\./i.test(txt)) return false;
+                // Look for any visible button — exercise / tile / CHECK / CONTINUE
+                const btns = document.querySelectorAll('button, [role="button"]');
+                for (const b of btns) {
+                    const r = b.getBoundingClientRect();
+                    if (r.width > 20 && r.height > 20) return true;
+                }
+                return false;
+            }"""
+        )
+        if ready:
+            break
+        await page.wait_for_timeout(300)
+
+    await _dismiss_interstitials(page)
+    return (
+        f"jumped: next lesson was a Story (reading) which the model cannot "
+        f"solve — navigated to unit-test {href} to skip it. The unit test is "
+        f"now loaded; call page_state() to see the first exercise."
+    )
+
+
 @mcp.tool()
 async def start_next_lesson() -> str:
     """
@@ -170,13 +276,22 @@ async def start_next_lesson() -> str:
 
     Use this INSTEAD of manually clicking lesson bubbles with click(x, y).
     It handles all cases automatically:
+      0. If the next pre-selected lesson is a Duolingo Story (reading) — which
+         the model cannot solve — auto-jumps past it via the next available
+         "Jump here?" unit-test link.
       1. If Duolingo already shows an INIZIA/START popup next to a lesson, clicks it.
       2. Otherwise scans all skill-path buttons, skips completed ones (checkmark icon),
          skips locked ones (greyed/low-opacity), and clicks the first available node.
-    Returns "started" on success, or an error description if nothing was found.
+    Returns "started" / "jumped" on success, or an error description if nothing was found.
     """
     page = await get_page()
     await _dismiss_interstitials(page)
+
+    # Strategy 0: if next pre-selected lesson is a Story (reading), auto-jump
+    # past it to the next unit via the visible "Jump here?" unit-test link.
+    jumped = await _try_jump_past_story(page)
+    if jumped is not None:
+        return jumped
 
     # Strategy 1: Duolingo pre-selects the next lesson and shows an INIZIA popup.
     # Just click it directly — no need to identify lesson bubbles at all.

@@ -59,6 +59,11 @@ YANDEX_MODEL      = os.getenv("YANDEX_MODEL",      "yandexgpt")
 MAX_STEPS         = int(os.getenv("MAX_STEPS",     "150"))
 MAX_IMAGES_IN_CTX = int(os.getenv("MAX_IMAGES",    "2"))    # keep only N most recent screenshots
 
+# Providers whose chat-completions endpoint does NOT accept image_url content.
+# For these we strip screenshots to a text placeholder, otherwise the request
+# fails with "empty message text" (YandexGPT) or similar.
+TEXT_ONLY_PROVIDERS = {"yandex"}
+
 MCP_SERVER = Path(__file__).parent / "mcp_server.py"
 
 # ── System prompt ─────────────────────────────────────────────────────────────
@@ -75,7 +80,9 @@ TOOLS:
 • click_by_id(id)           → click element by ID from the last page_state(). Use for ALL button/UI clicks.
 • click_element(text)       → click the first visible element whose text contains this string (substring match).
 • start_next_lesson()       → START THE NEXT LESSON on /learn. Always use this — never click lesson
-                              bubbles manually. Handles START/INIZIA popup, skips completed/locked nodes.
+                              bubbles manually. Handles START/INIZIA popup, skips completed/locked nodes,
+                              and AUTO-JUMPS past Story (reading) lessons by clicking the next
+                              available "Jump here?" unit-test link (returns "jumped: ...").
 • answer_tile_exercise(words) → place ALL word tiles in order AND submit in ONE call.
                               Use for tile-bank exercises: translate-with-tiles, fill-the-blanks, form sentence, etc.
                               For fill-blank: pass ALL available tiles in the correct grammatical order.
@@ -111,7 +118,9 @@ WORKFLOW:
    - Call start_next_lesson() — one call does everything (finds the correct node, skips
      completed/locked ones, clicks START/INIZIA). Do NOT use screenshot() + click(x,y) here.
    - If start_next_lesson() returns "error: no available lesson", call scroll("down") and try again.
-   - NOTE: start_next_lesson() blocks listening-only lessons and returns "LISTENING_LESSON" — if so, stop.
+   - If it returns "jumped: ..." it skipped a Story lesson via "Jump here?" and you are now in a
+     unit test — just keep solving exercises as normal.
+   - If it returns "error: ... Story ... no 'Jump here?' ...", call scroll("down") then retry.
 3. For each exercise:
    a. Call page_state() — identify the exercise type from the first heading (see above).
    b. Answer using the correct approach below (answer_tile_exercise already submits).
@@ -243,6 +252,17 @@ async def run_agent(session: ClientSession) -> None:
 
     # ── Message history ───────────────────────────────────────────────────────
     effective_prompt = SYSTEM_PROMPT
+    if PROVIDER in TEXT_ONLY_PROVIDERS:
+        effective_prompt += (
+            "\n\nIMPORTANT — TEXT-ONLY MODE:\n"
+            "The current LLM provider is text-only and CANNOT view images. "
+            "Do NOT call screenshot() — it will not help you and will waste a step. "
+            "Use page_state() exclusively to read the screen. For tile exercises "
+            "(translate / fill-blanks), the available tiles appear in page_state() "
+            "under 'Interactive elements' (their text is the tile word). Read the "
+            "source sentence from 'Page text', pick the correct subset of tiles, "
+            "and call answer_tile_exercise([...]) immediately."
+        )
 
     messages: list[dict] = [{"role": "system", "content": effective_prompt}]
     messages.append({
@@ -469,13 +489,27 @@ async def run_agent(session: ClientSession) -> None:
         if pending_screenshots:
             # Multiple screenshots from one round: only keep the last one
             b64 = pending_screenshots[-1]
-            messages.append({
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                    {"type": "text", "text": "What is your next action?"},
-                ],
-            })
+            if PROVIDER in TEXT_ONLY_PROVIDERS:
+                # Text-only model (e.g. YandexGPT 5.1) — sending image_url
+                # makes the API reject the request with "empty message text".
+                # Tell the model the screenshot is unavailable and to rely on
+                # page_state() instead.
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Screenshot was captured but the current LLM provider is "
+                        "text-only and cannot view images. Use page_state() to "
+                        "read the screen instead. What is your next action?"
+                    ),
+                })
+            else:
+                messages.append({
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                        {"type": "text", "text": "What is your next action?"},
+                    ],
+                })
         elif PROVIDER in ("ollama", "lmstudio"):
             # Some local OpenAI-compatible servers omit the next assistant turn unless nudged.
             messages.append({
