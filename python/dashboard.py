@@ -54,22 +54,32 @@ HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Duolingo Agent Live</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
-  body{background:#0d1117;color:#e6edf3;font-family:'Courier New',monospace;font-size:13px;display:flex;flex-direction:column;height:100vh;overflow:hidden}
+  body{background:#0d1117;color:#e6edf3;font-family:'Courier New',monospace;font-size:13px;display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
 
   /* ── header ── */
-  #hdr{background:#161b22;border-bottom:1px solid #30363d;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-shrink:0}
-  #hdr h1{font-size:15px;font-weight:700;color:#f0f6fc}
-  #step-badge{background:#21262d;color:#58a6ff;padding:3px 10px;border-radius:12px;font-size:12px;min-width:70px;text-align:center}
-  #dot{width:9px;height:9px;border-radius:50%;background:#f85149;box-shadow:0 0 6px #f85149;margin-left:auto;transition:all .3s}
+  #hdr{background:#161b22;border-bottom:1px solid #30363d;padding:10px 16px;padding-top:max(10px, env(safe-area-inset-top));display:flex;align-items:center;gap:12px;flex-shrink:0}
+  #hdr h1{font-size:15px;font-weight:700;color:#f0f6fc;min-width:0;flex:1 1 auto}
+  #step-badge{background:#21262d;color:#58a6ff;padding:3px 10px;border-radius:12px;font-size:12px;min-width:70px;text-align:center;flex-shrink:0}
+  #dot{width:9px;height:9px;border-radius:50%;background:#f85149;box-shadow:0 0 6px #f85149;margin-left:auto;transition:all .3s;flex-shrink:0}
   #dot.live{background:#3fb950;box-shadow:0 0 7px #3fb950}
-  #clear-btn{background:#21262d;color:#8b949e;border:1px solid #30363d;border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer;font-family:inherit}
+  #clear-btn{background:#21262d;color:#8b949e;border:1px solid #30363d;border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer;font-family:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   #clear-btn:hover{background:#30363d;color:#e6edf3}
 
   /* ── body: sidebar + tools + feed ── */
-  #body{display:flex;flex:1;overflow:hidden}
+  #body{display:flex;flex:1;min-height:0;overflow:hidden}
+
+  /* Collapsible wrappers: mobile = accordion; desktop = display:contents (invisible to layout) */
+  details.dash-collapse{display:block;margin:0;padding:0}
+  summary.dash-collapse-summary{list-style:none;cursor:pointer;user-select:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  summary.dash-collapse-summary::-webkit-details-marker{display:none}
+  @media (min-width:769px){
+    details.dash-collapse{display:contents}
+    details.dash-collapse > summary.dash-collapse-summary{display:none !important}
+  }
 
   /* ── sidebar: model reasoning ── */
   #sidebar{width:360px;min-width:360px;background:#161b22;border-right:1px solid #30363d;display:flex;flex-direction:column;overflow:hidden}
@@ -116,6 +126,10 @@ HTML = r"""<!DOCTYPE html>
   .ev-assistant .assist-fence-hdr{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#8b949e;padding:6px 10px;background:#21262d;border-bottom:1px solid #30363d}
   .ev-assistant .assist-fence-pre{margin:0;padding:10px 12px;font-size:13px;line-height:1.45;color:#a5d6ff;white-space:pre-wrap;word-break:break-word;font-family:'Courier New',monospace}
   .ev-assistant .assist-hint{font-size:11px;color:#d29922;margin:8px 0 0;padding:8px 10px;background:#1c1300;border-radius:6px;border:1px solid #6e4400;line-height:1.45}
+  .ev-assistant ul.assist-tool-digest{list-style:none;margin:0;padding:0}
+  .ev-assistant ul.assist-tool-digest li{margin:8px 0;padding:10px 12px;background:#0d1117;border:1px solid #30363d;border-radius:8px;font-size:13px;line-height:1.45}
+  .ev-assistant ul.assist-tool-digest code{color:#79c0ff;font-size:13px}
+  .ev-assistant .assist-args{color:#8b949e;font-size:12px;display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word}
   .ev-assistant details.meta{margin-top:10px;border:1px dashed #30363d;border-radius:6px;background:#0d1117}
   .ev-assistant details.meta > summary{cursor:pointer;padding:6px 10px;font-size:10px;color:#6e7681;list-style-position:inside;text-transform:uppercase;letter-spacing:.05em}
   .ev-assistant details.meta .txt,
@@ -151,6 +165,46 @@ HTML = r"""<!DOCTYPE html>
   .ev-unknown   {border-color:#484f58;background:#161b22}
   .thinking-feed-body{color:#b392d4;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:180px;overflow-y:auto}
 
+  /* ── mobile / narrow screens ── */
+  @media (max-width:768px){
+    body{font-size:14px;padding-bottom:env(safe-area-inset-bottom)}
+    #hdr{flex-wrap:nowrap;align-items:center;gap:6px 8px;padding:8px 12px;padding-top:max(8px, env(safe-area-inset-top))}
+    #hdr h1{font-size:13px;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
+    #step-badge{font-size:11px;padding:5px 8px;min-width:0;min-height:36px;display:inline-flex;align-items:center;justify-content:center}
+    #clear-btn{font-size:12px;padding:6px 10px;min-height:36px;border-radius:8px}
+    #dot{margin-left:0}
+    #body{flex-direction:column;overflow:hidden;-webkit-overflow-scrolling:touch}
+    /* Accordion: title in <summary>; hide duplicate h2 inside panels */
+    #sidebar > h2,#tools-col > h2{display:none}
+    details.dash-collapse{flex-shrink:0;border-bottom:1px solid #30363d;background:#161b22}
+    details#panel-tools.dash-collapse{background:#0d1117}
+    summary.dash-collapse-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;min-height:44px}
+    summary.dash-collapse-summary::after{content:'▸';flex-shrink:0;color:#8b949e;font-size:14px;transition:transform .15s ease}
+    details.dash-collapse[open] > summary.dash-collapse-summary::after{transform:rotate(90deg)}
+    #panel-reasoning > summary.dash-collapse-summary{color:#d2a8ff}
+    #panel-tools > summary.dash-collapse-summary{color:#ffa657}
+    #sidebar{width:100%;min-width:0;max-height:none;border-right:none;border-bottom:none;flex-shrink:0}
+    #tools-col{width:100%;min-width:0;max-height:none;border-right:none;border-bottom:none;flex-shrink:0}
+    details#panel-reasoning.dash-collapse[open] #sidebar{max-height:32vh}
+    details#panel-tools.dash-collapse[open] #tools-col{max-height:28vh}
+    #thinking{font-size:12.5px}
+    #feed{width:100%;min-height:0;flex:1 1 auto;overflow-y:auto;padding:8px 12px;padding-bottom:max(12px, env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
+    #tools-list{padding:8px 12px}
+    .tool-item{white-space:normal;min-height:36px;display:flex;flex-direction:column;justify-content:center}
+    .tool-item .tool-args{white-space:pre-wrap;word-break:break-word}
+    .ev-assistant{flex-wrap:wrap;gap:8px}
+    .ev-assistant > .ts{min-width:0}
+    .ev-assistant .assist-message-main{padding:12px 14px}
+    .ev-assistant .assist-prose{font-size:15px}
+    .ev-assistant .assist-fence-pre{font-size:12px}
+    .thinking-feed-body{max-height:140px}
+  }
+
+  @media (max-width:768px) and (max-height:500px){
+    details#panel-reasoning.dash-collapse[open] #sidebar{max-height:24vh}
+    details#panel-tools.dash-collapse[open] #tools-col{max-height:20vh}
+  }
+
   ::-webkit-scrollbar{width:5px}
   ::-webkit-scrollbar-track{background:transparent}
   ::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
@@ -164,18 +218,38 @@ HTML = r"""<!DOCTYPE html>
   <span id="dot"></span>
 </div>
 <div id="body">
-  <div id="sidebar">
-    <h2>🧠 Model Reasoning</h2>
-    <div id="thinking"><em>Waiting for model…</em></div>
-  </div>
-  <div id="tools-col">
-    <h2>🔧 Tools</h2>
-    <div id="tools-list"><em>Waiting for agent…</em></div>
-  </div>
+  <details id="panel-reasoning" class="dash-collapse" open>
+    <summary class="dash-collapse-summary">🧠 Model Reasoning</summary>
+    <div id="sidebar">
+      <h2>🧠 Model Reasoning</h2>
+      <div id="thinking"><em>Waiting for model…</em></div>
+    </div>
+  </details>
+  <details id="panel-tools" class="dash-collapse" open>
+    <summary class="dash-collapse-summary">🔧 Tools</summary>
+    <div id="tools-col">
+      <h2>🔧 Tools</h2>
+      <div id="tools-list"><em>Waiting for agent…</em></div>
+    </div>
+  </details>
   <div id="feed"></div>
 </div>
 
 <script>
+(function syncDashCollapsePanels() {
+  const mq = window.matchMedia('(max-width: 768px)');
+  const pr = document.getElementById('panel-reasoning');
+  const pt = document.getElementById('panel-tools');
+  function apply() {
+    if (!pr || !pt) return;
+    const mobile = mq.matches;
+    pr.open = !mobile;
+    pt.open = !mobile;
+  }
+  apply();
+  mq.addEventListener('change', apply);
+})();
+
 const feed      = document.getElementById('feed');
 const thinking  = document.getElementById('thinking');
 const toolsList = document.getElementById('tools-list');
@@ -266,13 +340,32 @@ function isAssistantLike(ev) {
   return Object.prototype.hasOwnProperty.call(ev, 'content') && Object.prototype.hasOwnProperty.call(ev, 'step');
 }
 
+/** Pretty list when the API sends tool_calls but empty `content` (common for Yandex / OpenAI). */
+function formatToolCallsDigest(tc) {
+  if (!tc || !Array.isArray(tc) || !tc.length) return '';
+  let out = '<ul class="assist-tool-digest">';
+  for (const x of tc) {
+    const name = esc(x.name || '');
+    let raw = x.arguments != null ? String(x.arguments) : '{}';
+    let pretty = raw;
+    try {
+      pretty = JSON.stringify(JSON.parse(raw), null, 2);
+    } catch (_) {}
+    out += `<li><code>${name}</code><span class="assist-args">${esc(pretty)}</span></li>`;
+  }
+  out += '</ul>';
+  return out;
+}
+
 function appendAssistantEvent(el, t, ev) {
   el.className = 'ev ev-assistant';
   const stepLabel = ev.step != null ? ev.step : '?';
   const c = ev.content != null ? String(ev.content) : '';
   const r = ev.reasoning != null ? String(ev.reasoning) : '';
   const tc = ev.tool_calls;
-  const hasMeta = (r && r.trim()) || (tc && (Array.isArray(tc) ? tc.length : true));
+  const hasTc = tc && Array.isArray(tc) && tc.length;
+  const showReasoningInMain = !c.trim() && r.trim();
+  const showToolsDigestInMain = !c.trim() && !r.trim() && hasTc;
 
   let inner = `<div class="assist-wrap">`;
   inner += `<div class="assist-head">`;
@@ -282,16 +375,21 @@ function appendAssistantEvent(el, t, ev) {
 
   if (c.trim()) {
     inner += `<div class="assist-message-main">${formatAssistantBody(c)}</div>`;
+  } else if (showReasoningInMain) {
+    inner += `<div class="assist-message-main"><p class="assist-muted" style="margin:0 0 10px">No user-visible reply text — reasoning stream only:</p><div class="assist-prose">${esc(r)}</div></div>`;
+  } else if (showToolsDigestInMain) {
+    inner += `<div class="assist-message-main"><p class="assist-muted" style="margin:0 0 10px">No plain-text reply — the model turn is <strong>tools only</strong> (normal for YandexGPT / OpenAI-style APIs):</p>${formatToolCallsDigest(tc)}</div>`;
   } else {
-    inner += `<div class="assist-message-main"><em class="assist-muted">(no message text)</em></div>`;
+    inner += `<div class="assist-message-main"><em class="assist-muted">(empty turn: no content, reasoning, or tools in this log line)</em></div>`;
   }
 
-  if (hasMeta) {
-    const metaInner = []
-      .concat(r.trim() ? [`<div class="assist-meta" style="margin-bottom:6px">reasoning</div><pre class="txt">${esc(r)}</pre>`] : [])
-      .concat(tc && (Array.isArray(tc) ? tc.length : Object.keys(tc).length) ? [`<div class="assist-meta" style="margin:8px 0 4px">tool_calls</div><pre class="txt">${esc(JSON.stringify(tc, null, 2))}</pre>`] : [])
-      .join('');
-    inner += `<details class="meta"><summary>Technical</summary><div style="padding:8px 10px 10px">${metaInner}</div></details>`;
+  const metaParts = [];
+  if (c.trim() && r.trim()) metaParts.push(`<div class="assist-meta" style="margin-bottom:6px">reasoning</div><pre class="txt">${esc(r)}</pre>`);
+  if (c.trim() && hasTc) metaParts.push(`<div class="assist-meta" style="margin:8px 0 4px">tool_calls (raw)</div><pre class="txt">${esc(JSON.stringify(tc, null, 2))}</pre>`);
+  if (showReasoningInMain && hasTc) metaParts.push(`<div class="assist-meta" style="margin:8px 0 4px">tool_calls (raw)</div><pre class="txt">${esc(JSON.stringify(tc, null, 2))}</pre>`);
+
+  if (metaParts.length) {
+    inner += `<details class="meta"><summary>Technical</summary><div style="padding:8px 10px 10px">${metaParts.join('')}</div></details>`;
   }
   inner += `</div>`;
 

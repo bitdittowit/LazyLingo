@@ -1,23 +1,25 @@
 """
 Duolingo Autonomous Agent — Computer-Use Edition
 -------------------------------------------------
-The LLM controls the browser directly using 7 primitive tools:
-  screenshot, page_state, click, click_element, type_text, press_key, done
+Connects an LLM to a real Chromium session (Playwright via MCP): the model calls tools such as
+page_state, screenshot, start_next_lesson, click_by_id, answer_tile_exercise, done, etc.
+It is meant to open Duolingo, start a lesson on the /learn path, step through exercises using
+what it reads from the page (text + optional screenshots), then signal completion with done().
 
-No hardcoded exercise logic.  The model sees the screen and decides everything.
+There is no per-exercise hardcoded solver in Python — behavior comes from the system prompt plus
+whatever the model infers from the DOM. A small live dashboard can tail agent_live.jsonl.
 
-Usage:
-    python agent.py
+Usage (from ``python/`` with venv activated, or from repo root: ``python3 python/agent.py``):
+    python3 agent.py
 
 Requirements:
-    - An LLM provider configured in .env  (Ollama / OpenAI / LM Studio)
+    - An LLM provider configured in .env  (Ollama / OpenAI / LM Studio / OpenRouter / Yandex Cloud)
     - node login.js  run once to save the Chrome session
 """
 
 import asyncio
 import json
 import os
-import re
 import sys
 import types
 from pathlib import Path
@@ -33,7 +35,7 @@ import notifier
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-PROVIDER          = os.getenv("PROVIDER",          "ollama")   # "ollama" | "openai" | "lmstudio" | "openrouter"
+PROVIDER          = os.getenv("PROVIDER",          "ollama")   # "ollama" | "openai" | "lmstudio" | "openrouter" | "yandex"
 
 OLLAMA_BASE_URL   = os.getenv("OLLAMA_BASE_URL",   "http://localhost:11434/v1")
 OLLAMA_MODEL      = os.getenv("OLLAMA_MODEL",      "gemma4:31b-cloud")
@@ -49,6 +51,11 @@ OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/ap
 OPENROUTER_API_KEY  = os.getenv("OPENROUTER_API_KEY",  "")
 OPENROUTER_MODEL    = os.getenv("OPENROUTER_MODEL",    "google/gemma-4-31b-it:free")
 
+YANDEX_BASE_URL   = os.getenv("YANDEX_BASE_URL",   "https://llm.api.cloud.yandex.net/v1")
+YANDEX_API_KEY    = os.getenv("YANDEX_API_KEY",    "")
+YANDEX_FOLDER_ID  = os.getenv("YANDEX_FOLDER_ID",  "")
+YANDEX_MODEL      = os.getenv("YANDEX_MODEL",      "yandexgpt")
+
 MAX_STEPS         = int(os.getenv("MAX_STEPS",     "150"))
 MAX_IMAGES_IN_CTX = int(os.getenv("MAX_IMAGES",    "2"))    # keep only N most recent screenshots
 
@@ -58,59 +65,65 @@ MCP_SERVER = Path(__file__).parent / "mcp_server.py"
 
 SYSTEM_PROMPT = """You are an autonomous agent controlling a real web browser. Your only task: open Duolingo, start one lesson, complete every exercise in it, then call done().
 
+The Duolingo UI is in ENGLISH. Button labels include START, CHECK, CONTINUE (also Italian START/CONTINUA/CHECK equivalents may appear in other locales).
+
 TOOLS:
 • page_state()              → current URL + all visible buttons/inputs with integer IDs, text, and (x,y).
                               Each element has an [ID] usable with click_by_id(). Call first on any new screen.
 • screenshot()              → capture the screen as an image. Use to see word tiles, images, visual layout.
 • click(x, y)               → left-click at pixel coordinates. Do NOT use for lesson bubbles.
 • click_by_id(id)           → click element by ID from the last page_state(). Use for ALL button/UI clicks.
-• click_element(text)       → click the first visible element whose text contains this string.
+• click_element(text)       → click the first visible element whose text contains this string (substring match).
 • start_next_lesson()       → START THE NEXT LESSON on /learn. Always use this — never click lesson
-                              bubbles manually. Handles INIZIA popup, skips completed/locked nodes.
+                              bubbles manually. Handles START/INIZIA popup, skips completed/locked nodes.
 • answer_tile_exercise(words) → place ALL word tiles in order AND submit in ONE call.
-                              Use for BOTH "Scrivi" (translate) and "Riempi" (fill-blank) exercises.
+                              Use for tile-bank exercises: translate-with-tiles, fill-the-blanks, form sentence, etc.
                               For fill-blank: pass ALL available tiles in the correct grammatical order.
                               For translate: pass only the tiles needed for the correct translation.
 • click_word_tile(word)     → DEPRECATED. Only use as a last resort if answer_tile_exercise fails.
 • type_text(text)           → clear the active text input and type this text. Use ONLY when there
                               is a real text <input> box visible (no tile bank present).
-• submit_answer()           → click CONTROLLA/CHECK. Use ONLY after type_text() — NOT after tiles.
+• submit_answer()           → click CHECK (or CONTROLLA). Use ONLY after type_text() — NOT after tiles.
 • press_key(key)            → send a keyboard key: "Enter", "Space", "1"/"2"/"3", "Escape".
 • scroll(direction)         → scroll 'down' or 'up'. Use on /learn to reveal off-screen lesson nodes.
 • verify(text)              → check if text appears in the DOM. Use after submitting to confirm
-                              the UI updated (e.g. verify("CONTINUA")). Returns 'found'/'not found'.
+                              the UI updated (e.g. verify("CONTINUE") or verify("CHECK")). Returns 'found'/'not found'.
 • clear_answer()            → remove all placed tiles and return them to the bank. Recovery tool.
 • skip_audio_exercise()     → skip a listening exercise (clicks the accessibility skip link).
 • skip_speaking_exercise()  → skip a microphone/speaking exercise.
 • open_chest()              → open a treasure chest reward and handle the full animation sequence.
 • done()                    → call ONLY once back on /learn after completing the full lesson.
 
-HOW TO IDENTIFY THE EXERCISE TYPE:
-Call page_state() on every new screen. The first line of "Page text" tells you the exercise type:
-  • "Scrivi in italiano" / "Scrivi in inglese"  → TRANSLATE with tiles (see TRANSLATE below)
-  • "Riempi gli spazi vuoti"                    → FILL BLANKS with tiles (see FILL-BLANK below)
-  • "Leggi e rispondi" / "Scegli la risposta"   → MULTIPLE CHOICE (see MULTIPLE CHOICE below)
-  • "Pronuncia" / "Ascolta"                     → AUDIO/SPEAKING (skip immediately)
+HOW TO IDENTIFY THE EXERCISE TYPE (English UI — match any similar heading in page_state "Page text"):
+  • "Write this in English" / "Write this in …" / "Translate" / "Tap what you mean" / tile bank under prompt
+    → TRANSLATE with tiles (see TRANSLATE below). Italian: "Scrivi in …"
+  • "Fill in the blank" / "Complete the translation" / blanks in sentence + small tile set
+    → FILL BLANKS with tiles (see FILL-BLANK below). Italian: "Riempi gli spazi vuoti"
+  • "Read and respond" / "Choose the answer" / "Select the matching …" / multiple tap options + CHECK
+    → MULTIPLE CHOICE (see MULTIPLE CHOICE below). Italian: "Leggi e rispondi" / "Scegli la risposta"
+  • "Listen" / "Type what you hear" / "Speak this sentence" / "Tap what you hear" / microphone icon
+    → AUDIO/SPEAKING: skip_audio_exercise() or skip_speaking_exercise() immediately.
+    Italian: "Ascolta" / "Pronuncia" (and similar).
 
 WORKFLOW:
 1. Call page_state() — check the URL and what buttons are visible.
 2. START A LESSON (on the /learn page):
    - Call start_next_lesson() — one call does everything (finds the correct node, skips
-     completed/locked ones, clicks INIZIA). Do NOT use screenshot() + click(x,y) here.
+     completed/locked ones, clicks START/INIZIA). Do NOT use screenshot() + click(x,y) here.
    - If start_next_lesson() returns "error: no available lesson", call scroll("down") and try again.
    - NOTE: start_next_lesson() blocks listening-only lessons and returns "LISTENING_LESSON" — if so, stop.
 3. For each exercise:
    a. Call page_state() — identify the exercise type from the first heading (see above).
    b. Answer using the correct approach below (answer_tile_exercise already submits).
-   c. For non-tile exercises only: call submit_answer() after answering.
-   d. After submitting: call click_element("CONTINUA") DIRECTLY — do NOT call page_state() again
-      just to get a CONTINUA id. click_element always finds it by text regardless of stale IDs.
+   c. For non-tile exercises only: call submit_answer() after answering if CHECK did not auto-activate.
+   d. After submitting: call click_element("CONTINUE") or click_element("CONTINUA") DIRECTLY — do NOT call
+      page_state() again just to get an id. Substring match works (e.g. "CONTINUE" matches the button).
 4. When all exercises are done, a reward screen appears.
    Click through all screens until back on /learn, then call done().
 
 EXERCISE TYPES:
 
-── TRANSLATE ("Scrivi in italiano/inglese") ──────────────────────────────────────────────────
+── TRANSLATE (tile bank) ────────────────────────────────────────────────────────────────────
 page_state() mixes the source phrase + tile words into one text blob. To separate them:
   STEP 1 — call screenshot() to see:
     • SOURCE PHRASE = text in the speech bubble / shown above the dividing line
@@ -120,7 +133,7 @@ page_state() mixes the source phrase + tile words into one text blob. To separat
   STEP 3 — call answer_tile_exercise(["word1", "word2", ...]) with the ordered answer.
   Max 2 steps before calling answer_tile_exercise. Do not analyse the same screen twice.
 
-── FILL BLANKS ("Riempi gli spazi vuoti") ────────────────────────────────────────────────────
+── FILL BLANKS (tile bank) ────────────────────────────────────────────────────────────────────
 The sentence has 1–3 blank slots. A small set of tiles (usually 2–4) are shown.
 CRITICAL RULES for this type:
   • The available tiles ARE the words that fill the blanks — you will use ALL of them.
@@ -133,9 +146,9 @@ CRITICAL RULES for this type:
   EXAMPLE: sentence "Buenos días, ___ Diego" + tiles ["me","llamo"]
            → answer_tile_exercise(["me", "llamo"])
 
-── MULTIPLE CHOICE ("Leggi e rispondi") ──────────────────────────────────────────────────────
+── MULTIPLE CHOICE ("Read and respond", etc.) ────────────────────────────────────────────────
   Read the question from page_state(). Click the correct option with click_by_id(id),
-  then click CONTROLLA with click_by_id or click_element("CONTROLLA").
+  then click CHECK via click_by_id or click_element("CHECK") (Italian: CONTROLLA).
 
 ── AUDIO / SPEAKING ──────────────────────────────────────────────────────────────────────────
   call skip_audio_exercise() or skip_speaking_exercise() immediately. No other steps.
@@ -147,9 +160,8 @@ IMPORTANT RULES:
 • NEVER click lesson path bubbles manually with click(x, y) — always use start_next_lesson().
 • NEVER use click(x, y) for word tiles — always use answer_tile_exercise([...]).
 • NEVER use click(x, y) for buttons — use click_by_id(id) or click_element(text).
-• After answer_tile_exercise or submit_answer succeeds: call click_element("CONTINUA") directly.
-  Do NOT call page_state() just to find the CONTINUA button — that wastes a step and risks clicking
-  a stale CONTROLLA id.
+• After answer_tile_exercise or submit_answer succeeds: call click_element("CONTINUE") (or CONTINUA) directly.
+  Do NOT call page_state() just to find that button — that wastes a step and risks a stale CHECK id.
 • If a popup appears, dismiss it first (click_by_id or click_element with close/dismiss text).
 • BE DECISIVE — token budget is tight. Every step must produce one tool call. Act immediately
   once you know the answer. Never re-examine the same screen twice.
@@ -208,6 +220,12 @@ async def run_agent(session: ClientSession) -> None:
     elif PROVIDER == "openrouter":
         client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY)
         model  = OPENROUTER_MODEL
+    elif PROVIDER == "yandex":
+        yandex_kw: dict = {"base_url": YANDEX_BASE_URL, "api_key": YANDEX_API_KEY}
+        if YANDEX_FOLDER_ID.strip():
+            yandex_kw["default_headers"] = {"x-folder-id": YANDEX_FOLDER_ID.strip()}
+        client = OpenAI(**yandex_kw)
+        model = YANDEX_MODEL
     else:
         client = OpenAI(base_url=OLLAMA_BASE_URL, api_key=OLLAMA_API_KEY)
         model  = OLLAMA_MODEL
@@ -313,22 +331,23 @@ async def run_agent(session: ClientSession) -> None:
 
         content_text = "".join(content_parts)
 
-        # ── Detect Mistral/LM-Studio inline tool call format ──────────────────
-        # Some models emit: [TOOL_CALLS] name [ARGS] {...}
-        if not built_calls and content_text:
-            inline = re.findall(
-                r'\[TOOL_CALLS\]\s*(\w+)\s*\[ARGS\]\s*(\{[^}]*\}|\[\])',
-                content_text,
-            )
-            if inline:
-                print(f"[agent] Inline tool-call format detected: {inline}")
-                built_calls = [
-                    types.SimpleNamespace(
-                        id=f"inline_{step}_{i}",
-                        function=types.SimpleNamespace(name=fn, arguments=fa),
-                    )
-                    for i, (fn, fa) in enumerate(inline)
-                ]
+        # ── Live log: full model turn (content + reasoning + tool_calls, no truncation) ──
+        reasoning_full = "".join(reasoning_parts)
+        calls_payload = (
+            [
+                {"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments}
+                for tc in built_calls
+            ]
+            if built_calls
+            else None
+        )
+        live_logger.log(
+            "assistant",
+            step=step,
+            content=content_text,
+            reasoning=reasoning_full,
+            tool_calls=calls_payload,
+        )
 
         # ── Record the assistant turn ─────────────────────────────────────────
         assistant_entry: dict = {"role": "assistant", "content": content_text}
@@ -344,7 +363,11 @@ async def run_agent(session: ClientSession) -> None:
         messages.append(assistant_entry)
 
         if content_text:
-            print(f"[agent] LLM: {content_text[:200]}")
+            print(f"[agent] LLM: {content_text}")
+        elif built_calls:
+            # Many APIs (e.g. Yandex / OpenAI) omit assistant `content` when the turn is tools-only.
+            names = ", ".join(tc.function.name for tc in built_calls)
+            print(f"[agent] LLM: (no assistant text; tool_calls: {names})")
 
         # ── Handle no-tool response ───────────────────────────────────────────
         if not built_calls:
@@ -409,8 +432,8 @@ async def run_agent(session: ClientSession) -> None:
                 result_text = f"error: {tool_err}"
                 live_logger.log("error", text=f"tool error [{name}]: {tool_err}")
 
-            live_logger.log("tool_result", name=name, text=result_text[:300])
-            print(f"[agent] ← {name}: {result_text[:150]}")
+            live_logger.log("tool_result", name=name, text=result_text)
+            print(f"[agent] ← {name}: {result_text}")
 
             # Lesson complete — stop the loop
             if result_text.strip() == "LESSON_COMPLETE":
@@ -453,10 +476,8 @@ async def run_agent(session: ClientSession) -> None:
                     {"type": "text", "text": "What is your next action?"},
                 ],
             })
-        else:
-            # No screenshot — nudge the model to decide the next step.
-            # Many local models (Ollama/LM Studio) don't self-continue after tool
-            # results without an explicit user turn.
+        elif PROVIDER in ("ollama", "lmstudio"):
+            # Some local OpenAI-compatible servers omit the next assistant turn unless nudged.
             messages.append({
                 "role": "user",
                 "content": "Tool result received. What is your next action?",
@@ -474,7 +495,12 @@ async def run_agent(session: ClientSession) -> None:
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 async def main() -> None:
-    model_display = {"openai": OPENAI_MODEL, "lmstudio": LMSTUDIO_MODEL}.get(PROVIDER, OLLAMA_MODEL)
+    model_display = {
+        "openai": OPENAI_MODEL,
+        "lmstudio": LMSTUDIO_MODEL,
+        "openrouter": OPENROUTER_MODEL,
+        "yandex": YANDEX_MODEL,
+    }.get(PROVIDER, OLLAMA_MODEL)
     print(f"[agent] Duolingo Autonomous Agent — Computer-Use Edition")
     print(f"[agent] Provider : {PROVIDER}")
     print(f"[agent] Model    : {model_display}")

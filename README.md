@@ -13,7 +13,7 @@
 
 LazyLingo is a **fully autonomous AI agent** that fires up a real Chrome browser, navigates to Duolingo, and solves your daily lesson — no hardcoded logic, no brittle CSS selectors, no hand-holding. The agent **sees the screen**, **thinks**, and **acts** using a custom **MCP (Model Context Protocol) server** as its hands.
 
-It works with any provider: Ollama, OpenAI, LM Studio, or OpenRouter — just set `PROVIDER` in your `.env`.
+It works with any provider: Ollama, OpenAI, LM Studio, OpenRouter, or Yandex Cloud — just set `PROVIDER` in your `.env`.
 
 ---
 
@@ -24,7 +24,7 @@ It works with any provider: Ollama, OpenAI, LM Studio, or OpenRouter — just se
 - **Live dashboard** — watch the agent's reasoning, tool calls, and actions stream in real-time at `localhost:7700`
 - **Discord notifications** — get a message in your phone the moment a lesson finishes, fails, or needs your attention
 - **Anti-detection** — persistent Chrome session (no re-login), stealth flags to bypass automation detection
-- **Provider-agnostic** — plug in Ollama (local), OpenAI, LM Studio, or OpenRouter via `.env`
+- **Provider-agnostic** — plug in Ollama (local), OpenAI, LM Studio, OpenRouter, or Yandex Cloud via `.env`
 
 ---
 
@@ -69,7 +69,7 @@ Zero hardcoded exercise logic. The intelligence lives entirely in the model.
 - Python 3.11+
 - Node.js 18+
 - Chrome installed
-- An LLM provider (Ollama for local runs, or an API key for OpenAI / OpenRouter)
+- An LLM provider (Ollama for local runs, or an API key for OpenAI / OpenRouter / Yandex Cloud)
 
 ### 1. Install dependencies
 
@@ -87,7 +87,7 @@ npm install
 Copy `python/.env.example` to `python/.env` and fill in the values for your chosen provider:
 
 ```env
-# Choose your provider: ollama | openai | lmstudio | openrouter
+# Choose your provider: ollama | openai | lmstudio | openrouter | yandex
 PROVIDER=ollama
 
 # Ollama (local — recommended)
@@ -108,9 +108,15 @@ OLLAMA_BASE_URL=http://localhost:11434/v1
 # PROVIDER=openrouter
 # OPENROUTER_API_KEY=sk-or-...
 # OPENROUTER_MODEL=google/gemma-3-27b-it
+
+# Yandex Cloud (OpenAI-compatible Foundation Models)
+# PROVIDER=yandex
+# YANDEX_API_KEY=...
+# YANDEX_FOLDER_ID=...
+# YANDEX_MODEL=yandexgpt
 ```
 
-All four providers are supported out of the box. Only the section matching your `PROVIDER` value needs to be filled in. See `python/.env.example` for the full list of available options, including headless mode and Discord notifications.
+All built-in providers are supported out of the box. Only the section matching your `PROVIDER` value needs to be filled in. See `python/.env.example` for the full list of available options, including headless mode and Discord notifications.
 
 ### 3. Log in once (saves your session)
 
@@ -131,7 +137,7 @@ This runs `bot.js`, a minimal Playwright script that opens your saved session an
 ### 5. Run the agent
 
 ```bash
-python python/agent.py
+python3 python/agent.py
 ```
 
 ### 6. Watch the live dashboard (optional)
@@ -139,7 +145,7 @@ python python/agent.py
 Open a second terminal and launch the dashboard:
 
 ```bash
-python python/dashboard.py
+python3 python/dashboard.py
 ```
 
 Then open [http://localhost:7700](http://localhost:7700) to watch the agent's tool calls and actions stream live.
@@ -188,7 +194,7 @@ If `DISCORD_WEBHOOK_URL` is empty or not set, the notifier is a silent no-op —
 
 ### `run_agent.sh` — the smart launcher
 
-Instead of running `python python/agent.py` directly, you can use `run_agent.sh` as a wrapper that handles the full Ollama lifecycle for you:
+Instead of running `python3 python/agent.py` directly, you can use `run_agent.sh` as a wrapper that handles the full Ollama lifecycle for you:
 
 ```bash
 bash run_agent.sh
@@ -284,7 +290,7 @@ All configuration is done via `python/.env`. See `python/.env.example` for the f
 
 | Variable | Default | Description |
 |---|---|---|
-| `PROVIDER` | `ollama` | LLM provider: `ollama`, `openai`, `lmstudio`, `openrouter` |
+| `PROVIDER` | `ollama` | LLM provider: `ollama`, `openai`, `lmstudio`, `openrouter`, `yandex` |
 | `HEADLESS` | `false` | Run Chrome headlessly (`true`/`false`). Set to `true` for unattended/scheduled runs (no visible browser window). Set to `false` to watch the agent control the browser live — useful for setup and debugging. |
 | `SCREENSHOT_SETTLE_SECONDS` | `2.0` | Wait time after navigation before taking a screenshot |
 | `DISCORD_WEBHOOK_URL` | _(empty)_ | Discord webhook for lesson outcome notifications |
@@ -298,7 +304,7 @@ All configuration is done via `python/.env`. See `python/.env.example` for the f
 | Browser automation | [Playwright](https://playwright.dev) |
 | Agent protocol | [Model Context Protocol (MCP)](https://modelcontextprotocol.io) |
 | MCP server framework | [FastMCP](https://github.com/jlowin/fastmcp) |
-| LLM inference | Ollama / OpenAI / LM Studio / OpenRouter |
+| LLM inference | Ollama / OpenAI / LM Studio / OpenRouter / Yandex Cloud |
 | Live dashboard | Python stdlib HTTP + SSE |
 
 
